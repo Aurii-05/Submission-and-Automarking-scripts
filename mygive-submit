@@ -1,0 +1,89 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-submit
+# Allows for valid zid to submit a file for assignment.
+#
+# Written by: Aurelien Renard
+# ==============================================================
+
+script=$(basename "$0")
+assignment=$1
+zid=$2
+file=$3
+
+# Check if .mygive directory exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+# Check argument count
+if [ "$#" -ne 3 ]; then
+    echo "usage: $script <assignment> <zid> <filename>" >&2
+    exit 1
+fi
+
+# Validate zid: z followed by 7 digits
+case "$zid" in
+    z[0-9][0-9][0-9][0-9][0-9][0-9][0-9] ) ;; 
+    * )
+        echo "$script: invalid zid: $zid" >&2
+        exit 1
+        ;;
+esac
+
+# Check if assignment directory exists
+root_dir=".mygive/$assignment"
+if [ ! -d "$root_dir" ]; then
+    echo "$script: assignment $assignment not found" >&2
+    exit 1
+fi
+
+# Validate tests file path characters
+case "$file" in
+    *[!A-Za-z0-9_./-]* )
+        echo "$script: invalid filename: $file" >&2
+        exit 1
+        ;;
+    *) ;; 
+esac
+
+# Check file existence
+if [ ! -e "$file" ]; then
+    echo "$script: $file: No such file or directory" >&2
+    exit 1
+fi
+
+# Create student directory
+sub_dir="$root_dir/$zid"
+if [ ! -d "$sub_dir" ]; then
+    mkdir -p "$sub_dir" || {
+        echo "$script: failed to create student submission directory" >&2
+        exit 1
+    }
+fi
+
+# Determine submission number
+count=$(ls "$sub_dir" 2>/dev/null | wc -l | tr -d ' ')
+sub_num=$((count + 1))
+
+# Create numbered submission subdirectory
+submission_folder="$sub_dir/$sub_num"
+mkdir "$submission_folder" || {
+    echo "$script: failed to create submission folder" >&2
+    exit 1
+}
+
+# Copy submission into the numbered folder
+cp "$file" "$submission_folder/$(basename "$file")" || {
+    echo "$script: failed to store submission" >&2
+    exit 1
+}
+
+# Output
+size=$(wc -c < "$file" | tr -d ' ')
+# Create file with time of submission
+timestamp=$(date '+%a %b %e %T %Y')
+echo "$timestamp" > "$submission_folder/.timestamp"
+echo "Submission accepted - submission $sub_num: $(basename "$file") $size bytes @ $timestamp"

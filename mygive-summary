@@ -1,0 +1,51 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-summary
+# Makes summary of all the assignments and student submissions
+# in .mygive
+#
+# Written by: Aurelien Renard
+# ==============================================================
+
+script=$(basename "$0")
+
+# Ensure .mygive exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+# Check if args != 0
+if [ "$#" -ne 0 ]; then
+    echo "usage: $script" >&2
+    exit 1
+fi
+
+# Check if there are any assignments
+has_any=false
+for assign_dir in .mygive/*; do
+    [ -d "$assign_dir" ] || continue
+    has_any=true
+    break
+done
+
+# If none found, report and exit
+if [ "$has_any" = false ]; then
+    echo "no assignments"
+    exit 0
+fi
+
+# Check amount of directories
+for assign_dir in .mygive/*; do
+    [ -d "$assign_dir" ] || continue
+    assignment=$(basename "$assign_dir")
+    # Count student directories
+    count=0
+    for student_dir in "$assign_dir"/*; do
+        [ -d "$student_dir" ] && count=$((count + 1))
+    done
+    echo "assignment $assignment: submissions from $count students"
+done
+
+exit 0

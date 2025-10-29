@@ -1,0 +1,91 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-fetch
+# Fetches the nth submission of student.
+#
+# Written by: Aurelien Renard
+# ==============================================================
+
+script=$(basename "$0")
+assignment=$1
+zid=$2
+
+# Establish [n]
+if [ "$#" -eq 3 ]; then
+    n=$3
+else
+    n=0
+fi
+
+# Check .mygive exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+# Check args 
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "usage: $script <assignment> <zid> [n]" >&2
+    exit 1
+fi
+
+# Check valid interger for [n]
+case "$n" in
+    ''|*[!0-9-]* )
+        echo "usage: $script <assignment> <zid> [n]" >&2
+        exit 1
+        ;;
+esac
+
+# Validate zid
+case "$zid" in
+    z[0-9][0-9][0-9][0-9][0-9][0-9][0-9] ) ;; 
+    * )
+        echo "$script: invalid zid: $zid" >&2
+        exit 1
+        ;;
+esac
+
+# Check assignment directory
+assign_dir=".mygive/$assignment"
+if [ ! -d "$assign_dir" ]; then
+    echo "$script: assignment $assignment not found" >&2
+    exit 1
+fi
+
+# Check student directory
+student_dir="$assign_dir/$zid"
+if [ ! -d "$student_dir" ]; then
+    echo "no submissions for $zid" >&2
+    exit 1
+fi
+
+# Count submissions
+total=0
+for d in "$student_dir"/*; do
+    [ -d "$d" ] && total=$((total+1))
+done
+
+if [ "$total" -eq 0 ]; then
+    echo "no submissions for $zid"
+    exit 0
+fi
+
+#  Check which submission
+if [ "$n" -gt 0 ]; then
+    target=$n
+else
+    target=$((total + n))
+fi
+
+# Check range
+if [ "$target" -lt 1 ] || [ "$target" -gt "$total" ]; then
+    echo "$script: submission $n not found for $assignment" >&2
+    exit 1
+fi
+
+# Output submissions content
+target_dir="$student_dir/$target"
+file=$(ls "$target_dir")
+cat "$target_dir/$file"

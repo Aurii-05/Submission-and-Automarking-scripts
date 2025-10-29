@@ -1,0 +1,217 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-mark
+# Runs the assignments automarks for a given students final submission.
+#
+# Written by: Aurelien Renard
+# ==============================================================
+
+script=$(basename "$0")
+assignment=$1
+
+# Check .mygive directory exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: $script <assignment>" >&2
+    exit 1
+fi
+
+# Check assignment name
+if ! printf '%s\n' "$assignment" | grep -qE '^[a-z][a-zA-Z0-9_]*$'; then
+    echo "$script: invalid assignment: $assignment" >&2
+    exit 1
+fi
+
+# Locate tests archive
+root_dir=".mygive/$assignment"
+tests_archive="$root_dir/tests.tar"
+if [ ! -f "$tests_archive" ]; then
+    echo "$script: assignment $assignment not found" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tar -xf "$tests_archive" -C "$tmp" >/dev/null 2>&1
+
+# Max marks
+max_mark=0
+for d in "$tmp"/*; do
+    [ -d "$d" ] || continue
+    if [ -f "$d/marks" ]; then
+        m=$(cat "$d/marks")
+        max_mark=$((max_mark + m))
+    fi
+done
+
+# The filtering logic from mygive-test
+filter_output() {
+    infile=$1
+    [ -f "$infile" ] || { cat /dev/null; return; }
+    { case "$opts" in (*b*) grep -v -x ''   ;; (*) cat ;; esac; } <"$infile" \
+        | { case "$opts" in (*w*) tr -d ' \t' ;; (*) cat ;; esac; } \
+        | { case "$opts" in (*d*) tr -cd '0-9\n' ;; (*) cat ;; esac; } \
+        | { case "$opts" in (*c*) tr '[:upper:]' '[:lower:]' ;; (*) cat ;; esac; }
+}
+
+# Iterate over each student directory
+for student_dir in "$root_dir"/z[0-9][0-9][0-9][0-9][0-9][0-9][0-9]; do
+    [ -d "$student_dir" ] || continue
+    student=$(basename "$student_dir")
+
+    # Find highest submission
+    last_sub=0
+    for sub in "$student_dir"/*; do
+        [ -d "$sub" ] || continue
+        num=$(basename "$sub")
+        case $num in
+            *[!0-9]* ) continue ;;
+            *) ;;
+        esac
+        if [ "$num" -gt "$last_sub" ]; then
+            last_sub=$num
+        fi
+    done
+    [ "$last_sub" -gt 0 ] || continue
+
+    submission="$student_dir/$last_sub"
+    timestamp=$(cat "$submission/.timestamp" 2>/dev/null)
+
+    # Locate the submitted file
+    program=""
+    for f in "$submission"/*; do
+        [ "$(basename "$f")" != ".timestamp" ] || continue
+        program="$f"
+        break
+    done
+
+    size=$(wc -c < "$program" | tr -d ' ')
+    echo "*** Student $student - submission $last_sub: $(basename "$program") $size bytes @ $timestamp"
+
+    passed=0
+    failed=0
+    marks_total=0
+
+    # Run each test with mark file
+    for d in "$tmp"/*; do
+        [ -d "$d" ] || continue
+        [ -f "$d/marks" ] || continue
+
+        name=$(basename "$d")
+        args=$(cat "$d/arguments" 2>/dev/null)
+
+        #Find the options
+        opts=""
+        if [ -f "$d/options" ]; then
+            opts=$(cat "$d/options")
+            case "$opts" in *[!bcdw]*)
+                echo "$script: invalid options in $d/options" >&2
+                exit 1
+            esac
+        fi
+
+        marks=$(cat "$d/marks")
+
+        # prepare expected outputs
+        exp_out="$d/stdout"
+        exp_err="$d/stderr"
+        exit_file="$d/exit_status"
+
+        exp_len=0; [ -f "$exp_out" ] && exp_len=$(wc -c < "$exp_out" | tr -d ' ')
+        exp_err_len=0; [ -f "$exp_err" ] && exp_err_len=$(wc -c < "$exp_err" | tr -d ' ')
+        if [ -f "$exit_file" ]; then
+            exp_code=$(cat "$exit_file")
+            case "$exp_code" in ''|*[!0-9]*) exp_code=0;; esac
+            check_exit=true
+        else
+            check_exit=false
+        fi
+
+        # run the student program
+        # I want word splitting hence not having "" around $args
+        out="$tmp/out"; err="$tmp/err"
+        if [ -f "$d/stdin" ]; then
+            "$program" $args <"$d/stdin"  >"$out" 2>"$err"
+        else
+            "$program" $args  >"$out" 2>"$err"
+        fi
+        
+        code=$?
+
+        # filter both actual and expected
+        f_stdout="$tmp/f_stdout"    
+        f_expstdout="$tmp/f_expstdout"
+        filter_output "$out"  >"$f_stdout"
+        filter_output "$exp_out" >"$f_expstdout"
+        if [ -f "$exp_err" ]; then
+            f_stderr="$tmp/f_stderr";  f_expstderr="$tmp/f_expstderr"
+            filter_output "$err"  >"$f_stderr"
+            filter_output "$exp_err" >"$f_expstderr"
+        fi
+
+        # Check if same output/exit code
+        if cmp -s "$f_stdout" "$f_expstdout" \
+           && { [ ! -f "$exp_err" ] || cmp -s "$f_stderr" "$f_expstderr"; } \
+           && { [ "$check_exit" = false ] || [ "$code" -eq "$exp_code" ]; }
+        then
+            echo "* Test $name passed ($marks marks)."
+            passed=$((passed+1))
+            marks_total=$((marks_total + marks))
+        else
+            echo "* Test $name failed."
+            # stdout diagnostics
+            got_len=$(wc -c < "$out" | tr -d ' ')
+            if ! cmp -s "$f_stdout" "$f_expstdout"; then
+                if [ "$exp_len" -eq 0 ] && [ "$got_len" -gt 0 ]; then
+                    echo "--- No stdout expected, these $got_len bytes produced:"
+                    cat "$out"; echo
+                elif [ "$exp_len" -gt 0 ] && [ "$got_len" -eq 0 ]; then
+                    echo "--- No stdout produced, these $exp_len bytes expected:"
+                    cat "$exp_out"; echo
+                elif [ "$got_len" -eq $((exp_len-1)) ] && \
+                     cmp -n "$got_len" "$exp_out" "$out" >/dev/null 2>&1 && \
+                     [ "$(tail -c1 "$exp_out" | wc -l)" -eq 1 ]; then
+                    echo "Missing newline at end of stdout"
+                elif [ "$got_len" -eq $((exp_len+1)) ] && \
+                     cmp -n "$exp_len" "$out" "$exp_out" >/dev/null 2>&1 && \
+                     [ "$(tail -c1 "$out" | wc -l)" -eq 1 ]; then
+                    echo "Extra newline at end of stdout"
+                else
+                    echo "--- Incorrect stdout of $got_len bytes:"
+                    cat "$out"; echo
+                    echo "--- Correct stdout is these $exp_len bytes:"
+                    cat "$exp_out"; echo
+                fi
+            fi
+            # stderr diagnostics
+            if [ -f "$exp_err" ] && ! cmp -s "$f_stderr" "$f_expstderr"; then
+                got_err_len=$(wc -c < "$err" 2>/dev/null | tr -d ' ')
+                if [ "$got_err_len" -eq $((exp_err_len-1)) ] && \
+                   cmp -n "$got_err_len" "$exp_err" "$err" >/dev/null 2>&1 && \
+                   [ "$(tail -c1 "$exp_err" | wc -l)" -eq 1 ]; then
+                    echo "Missing newline at end of stderr"
+                elif [ "$got_err_len" -eq $((exp_err_len+1)) ] && \
+                     cmp -n "$exp_err_len" "$err" "$exp_err" >/dev/null 2>&1 && \
+                     [ "$(tail -c1 "$err" | wc -l)" -eq 1 ]; then
+                    echo "Extra newline at end of stderr"
+                else
+                    echo "--- Incorrect stderr of $got_err_len bytes:"
+                    cat "$err"; echo
+                    echo "--- Correct stderr is these $exp_err_len bytes:"
+                    cat "$exp_err"; echo
+                fi
+            fi
+            # exit code mismatch
+            if [ "$check_exit" = true ] && [ "$code" -ne "$exp_code" ]; then
+                echo "Exit status of $code incorrect should be $exp_code"
+            fi
+            failed=$((failed+1))
+        fi
+    done
+    echo "** $passed tests passed, $failed tests failed - mark: $marks_total/$max_mark"
+done

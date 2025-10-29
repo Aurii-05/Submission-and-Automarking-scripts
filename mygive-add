@@ -1,0 +1,70 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-add
+# Creates .mygive directory and creates directory within it 
+# for assignment along with its tests.
+# ==============================================================
+
+script=$(basename "$0")
+
+if [ "$#" -ne 2 ]; then
+    echo "usage: $script <assignment> <tests>" >&2
+    exit 1
+fi
+
+assignment=$1
+tests_file=$2
+
+# Check assignment name
+if ! printf '%s\n' "$assignment" | grep -qE '^[a-z][a-zA-Z0-9_]*$'; then
+    echo "$script: invalid assignment: $assignment" >&2
+    exit 1
+fi
+
+# Check tests file path characters
+case "$tests_file" in
+    *[!A-Za-z0-9_./-]* )
+        echo "$script: invalid tests: $tests_file" >&2
+        exit 1
+        ;;
+    *) ;; 
+esac
+
+# Create .mygive
+if [ ! -d ".mygive" ]; then
+    mkdir ".mygive"
+    echo "directory .mygive created"
+fi
+
+# Check tests file exists
+if [ ! -e "$tests_file" ]; then
+    echo "$script: $tests_file: No such file or directory" >&2
+    exit 1
+fi
+
+# Validate tar file by attempting to list contents (supressed output)
+if ! tar -tf "$tests_file" >/dev/null 2>&1; then
+    echo "$script: $tests_file: not a valid tar file" >&2
+    exit 1
+fi
+
+# Prepare assignment directory
+assign_dir=".mygive/$assignment"
+if [ -e "$assign_dir" ]; then
+    echo "$script: assignment $assignment already exists" >&2
+    exit 1
+fi
+
+mkdir "$assign_dir" || {
+    echo "$script: failed to create storage directory for assignment" >&2
+    exit 1
+}
+
+# Copy tests archive into storage
+cp "$tests_file" "$assign_dir/tests.tar" || {
+    echo "$script: failed to store tests file" >&2
+    exit 1
+}
+
+echo "assignment $assignment created"

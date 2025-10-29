@@ -1,0 +1,38 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-rm
+# Removes an assignment as specified by argument
+#
+# Written by: Aurelien Renard 
+# ==============================================================
+
+script=$(basename "$0")
+assignment=$1
+
+# Check .mygive directory exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: $script <assignment>" >&2
+    exit 1
+fi
+
+# Check assignment name
+if ! printf '%s\n' "$assignment" | grep -qE '^[a-z][a-zA-Z0-9_]*$'; then
+    echo "$script: invalid assignment: $assignment" >&2
+    exit 1
+fi
+
+# Check assignment exists
+dir=".mygive/$assignment"
+if [ ! -d "$dir" ]; then
+    echo "$script: assignment $assignment not found" >&2
+    exit 1
+fi
+
+# Remove assignment
+rm -rf "$dir" && echo "assignment $assignment removed"

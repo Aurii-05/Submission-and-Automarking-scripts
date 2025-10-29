@@ -1,0 +1,61 @@
+#!/bin/dash
+
+script=$(basename "$0")
+zid=$1
+
+# Check .mygive directory exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+# Check correct num of args
+if [ "$#" -ne 1 ]; then
+    echo "usage: $script <zid>" >&2
+    exit 1
+fi
+
+# Check zid
+case "$zid" in
+    z[0-9][0-9][0-9][0-9][0-9][0-9][0-9] ) ;; 
+    * )
+        echo "$script: invalid zid: $zid" >&2
+        exit 1
+        ;;
+esac
+
+# Check if theres any submissions and count them
+found=0
+for assign_dir in .mygive/*; do
+    [ -d "$assign_dir" ] || continue
+    assignment=$(basename "$assign_dir")
+    student_dir="$assign_dir/$zid"
+    if [ -d "$student_dir" ]; then
+        count=0
+        for sub in "$student_dir"/*; do
+            [ -d "$sub" ] && count=$((count + 1))
+        done
+        echo "* $count submissions for $assignment"
+        # List each submission in order
+        for sub in "$student_dir"/*; do
+            num=$(basename "$sub")
+            file=$(ls "$sub")
+            size=$(wc -c < "$sub/$file" | tr -d ' ')
+            if [ -f "$sub/.timestamp" ]; then
+                timestamp=$(cat "$sub/.timestamp")
+            else
+                echo"$script: no timestamp found" >&2
+                exit 1
+            fi
+            echo "submission $num: $file $size bytes @ ${timestamp%.*}"
+        done
+        found=1
+    fi
+done
+
+if [ "$found" -eq 0 ]; then
+    echo "no submissions for $zid"
+    exit 0
+fi
+
+exit 0

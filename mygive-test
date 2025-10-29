@@ -1,0 +1,205 @@
+#!/bin/dash
+
+# ==============================================================
+# mygive-test
+# Runs assignments autotests for a given file (ones that do not have marks)
+#
+# Written by: Aurelien Renard
+# ==============================================================
+
+script=$(basename "$0")
+assignment=$1
+program=$2
+
+# Check .mygive directory exists
+if [ ! -d ".mygive" ]; then
+    echo "$script: mygive directory .mygive not found" >&2
+    exit 1
+fi
+
+# Usage
+if [ "$#" -ne 2 ]; then
+    echo "usage: $script <assignment> <filename>" >&2
+    exit 1
+fi
+
+# Check assignment name
+if ! printf '%s\n' "$assignment" | grep -qE '^[a-z][a-zA-Z0-9_]*$'; then
+    echo "$script: invalid assignment: $assignment" >&2
+    exit 1
+fi
+
+# Validate filename chars
+case "$program" in
+    *[!A-Za-z0-9_./-]* )
+        echo "$script: invalid filename: $program" >&2
+        exit 1
+        ;;
+esac
+
+# Check program exists and is executable
+[ -f "$program" ]   || { echo "$script: $program not found" >&2; exit 1; }
+[ -x "$program" ]   || { echo "$script: $program is not executable" >&2; exit 1; }
+
+# Locate tests
+tests_archive=".mygive/$assignment/tests.tar"
+[ -f "$tests_archive" ] || { echo "$script: assignment $assignment not found" >&2; exit 1; }
+
+# Prepare temp
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+tar -xf "$tests_archive" -C "$tmp"
+
+passed=0
+failed=0
+
+# Check test args, options, input, output, err etc
+for d in "$tmp"/*; do
+    [ -d "$d" ]      || continue
+    [ -f "$d/marks" ] && continue
+
+    name=$(basename "$d")
+    args=$(cat "$d/arguments" 2>/dev/null)
+
+    opts_file="$d/options"
+    opts=""
+    if [ -f "$opts_file" ]; then
+        opts=$(cat "$opts_file")
+        case "$opts" in
+            *[!bcdw]*)
+                echo "$script: invalid options in $opts_file" >&2
+                exit 1
+            ;;
+        esac
+    fi
+
+    filter_output() {
+        infile=$1
+        [ -f "$infile" ] || { cat /dev/null; return; }
+        { case "$opts" in (*b*) grep -v -x ''   ;; (*) cat ;; esac; } <"$infile" \
+            | { case "$opts" in (*w*) tr -d ' \t' ;; (*) cat ;; esac; } \
+            | { case "$opts" in (*d*) tr -cd '0-9\n' ;; (*) cat ;; esac; } \
+            | { case "$opts" in (*c*) tr '[:upper:]' '[:lower:]' ;; (*) cat ;; esac; }
+    }
+
+    stdout_file="$tmp/out"
+    stderr_file="$tmp/err"
+
+    # Run program
+    # I want word splitting hence not having "" around $args
+    if [ -f "$d/stdin" ]; then
+        "$program" $args <"$d/stdin" >"$stdout_file" 2>"$stderr_file"
+    else
+        "$program" $args >"$stdout_file" 2>"$stderr_file"
+    fi
+    code=$?
+
+    # Expected/actual lengths for stdout
+    exp_out_file="$d/stdout"
+    if [ -f "$exp_out_file" ]; then
+        exp_len=$(wc -c < "$exp_out_file" | tr -d ' ')
+    else
+        exp_len=0
+    fi
+    got_len=$(wc -c < "$stdout_file" | tr -d ' ')
+
+    # Expected/actual lengths for stderr
+    exp_err_file="$d/stderr"
+    if [ -f "$exp_err_file" ]; then
+        exp_err_len=$(wc -c < "$exp_err_file" | tr -d ' ')
+    else
+        exp_err_len=0
+    fi
+    got_err_len=$(wc -c < "$stderr_file" 2>/dev/null | tr -d ' ')
+
+    exit_file="$d/exit_status"
+    if [ -f "$exit_file" ]; then
+        exp_code=$(cat "$exit_file")
+        case "$exp_code" in ''|*[!0-9]*) exp_code=0 ;; esac
+        check_exit=true
+    else
+        check_exit=false
+    fi
+
+    # Build filtered stdout
+    f_stdout="$tmp/filtered_stdout"
+    f_expstdout="$tmp/filtered_expstdout"
+    filter_output "$stdout_file"  >"$f_stdout"
+    filter_output "$exp_out_file" >"$f_expstdout"
+
+    # Build filtered stderr if expected exists
+    if [ -f "$exp_err_file" ]; then
+        f_stderr="$tmp/filtered_stderr"
+        f_expstderr="$tmp/filtered_expstderr"
+        filter_output "$stderr_file"  >"$f_stderr"
+        filter_output "$exp_err_file"   >"$f_expstderr"
+    fi
+
+    # Compare filtered outputs and exit code
+    if cmp -s "$f_stdout" "$f_expstdout" \
+       && { [ ! -f "$exp_err_file" ] || cmp -s "$f_stderr" "$f_expstderr"; } \
+       && { [ "$check_exit" = false ] || [ "$code" -eq "$exp_code" ]; } \
+    ; then
+        echo "* Test $name passed."
+        passed=$((passed+1))
+        continue
+    fi
+
+    echo "* Test $name failed."
+
+    # stdout errors
+    if ! cmp -s "$f_stdout" "$f_expstdout"; then
+      if [ "$exp_len" -eq 0 ] && [ "$got_len" -gt 0 ]; then
+          echo "--- No stdout expected, these $got_len bytes produced:"
+          cat "$stdout_file"; echo
+
+      elif [ "$exp_len" -gt 0 ] && [ "$got_len" -eq 0 ]; then
+          echo "--- No stdout produced, these $exp_len bytes expected:"
+          cat "$exp_out_file"; echo
+
+      elif [ "$got_len" -eq $((exp_len-1)) ] && \
+           cmp -n "$got_len" "$exp_out_file" "$stdout_file" >/dev/null 2>&1 && \
+           [ "$(tail -c1 "$exp_out_file" | wc -l)" -eq 1 ]; then
+          echo "Missing newline at end of stdout"
+
+      elif [ "$got_len" -eq $((exp_len+1)) ] && \
+           cmp -n "$exp_len" "$stdout_file" "$exp_out_file" >/dev/null 2>&1 && \
+           [ "$(tail -c1 "$stdout_file" | wc -l)" -eq 1 ]; then
+          echo "Extra newline at end of stdout"
+
+      else
+          echo "--- Incorrect stdout of $got_len bytes:"
+          cat "$stdout_file"; echo
+          echo "--- Correct stdout is these $exp_len bytes:"
+          cat "$exp_out_file"; echo
+      fi
+    fi
+
+    # stderr errors
+    if [ -f "$exp_err_file" ] && ! cmp -s "$f_stderr" "$f_expstderr"; then
+        if [ "$got_err_len" -eq $((exp_err_len-1)) ] && \
+           cmp -n "$got_err_len" "$exp_err_file" "$stderr_file" >/dev/null 2>&1 && \
+           [ "$(tail -c1 "$exp_err_file" | wc -l)" -eq 1 ]; then
+            echo "Missing newline at end of stderr"
+        elif [ "$got_err_len" -eq $((exp_err_len+1)) ] && \
+             cmp -n "$exp_err_len" "$stderr_file" "$exp_err_file" >/dev/null 2>&1 && \
+             [ "$(tail -c1 "$stderr_file" | wc -l)" -eq 1 ]; then
+            echo "Extra newline at end of stderr"
+        else
+            echo "--- Incorrect stderr of $got_err_len bytes:"
+            cat "$stderr_file"; echo
+            echo "--- Correct stderr is these $exp_err_len bytes:"
+            cat "$exp_err_file"; echo
+        fi
+    fi
+
+    # exit-status mismatch
+    if [ "$check_exit" = true ] && [ "$code" -ne "$exp_code" ]; then
+        echo "Exit status of $code incorrect should be $exp_code"
+    fi
+
+    failed=$((failed+1))
+done
+
+# Summary
+echo "** $passed tests passed, $failed tests failed"
